@@ -1,6 +1,8 @@
 from __future__ import annotations
+import os
 import tkinter as tk
-from tkinter import ttk
+from pathlib import Path
+from tkinter import filedialog, ttk
 
 from .config import Config, MODEL_PRESETS, DEFAULT_PROMPT
 
@@ -11,6 +13,7 @@ class App(tk.Tk):
         self.title("PDF → Markdown Converter")
         self.geometry("900x650")
         self.cfg = Config.load()
+        self.pdf_paths: list[str] = []
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -31,8 +34,10 @@ class App(tk.Tk):
         # Buttons row
         btns = ttk.Frame(frame)
         btns.grid(row=0, column=0, sticky="ew")
-        for label in ("Add PDF…", "Add PDFs…", "Add Folder…", "Clear"):
-            ttk.Button(btns, text=label).pack(side="left", padx=(0, 4))
+        ttk.Button(btns, text="Add PDF…", command=self._add_pdf).pack(side="left", padx=(0, 4))
+        ttk.Button(btns, text="Add PDFs…", command=self._add_pdfs).pack(side="left", padx=(0, 4))
+        ttk.Button(btns, text="Add Folder…", command=self._add_folder).pack(side="left", padx=(0, 4))
+        ttk.Button(btns, text="Clear", command=self._clear_queue).pack(side="left", padx=(0, 4))
 
         # Queue table
         cols = ("file", "pages", "done", "status")
@@ -104,6 +109,65 @@ class App(tk.Tk):
         ttk.Button(f, text="Open output folder").pack(anchor="e", pady=(4, 0))
         return f
 
+    # ---------- file pickers ----------
+    def _initial_dir(self) -> str:
+        return self.cfg.last_input_dir or os.getcwd()
+
+    def _add_pdf(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Select a PDF",
+            filetypes=[("PDF files", "*.pdf")],
+            initialdir=self._initial_dir(),
+        )
+        if path:
+            self._add_paths([path])
+
+    def _add_pdfs(self) -> None:
+        paths = filedialog.askopenfilenames(
+            title="Select PDFs",
+            filetypes=[("PDF files", "*.pdf")],
+            initialdir=self._initial_dir(),
+        )
+        if paths:
+            self._add_paths(list(paths))
+
+    def _add_folder(self) -> None:
+        folder = filedialog.askdirectory(
+            title="Select a folder",
+            initialdir=self._initial_dir(),
+        )
+        if not folder:
+            return
+        pdfs = sorted(
+            str(p) for p in Path(folder).rglob("*")
+            if p.is_file() and p.suffix.lower() == ".pdf"
+        )
+        self._add_paths(pdfs)
+
+    def _add_paths(self, paths: list[str]) -> None:
+        existing = set(self.pdf_paths)
+        added = 0
+        for p in paths:
+            if p in existing:
+                continue
+            self.pdf_paths.append(p)
+            existing.add(p)
+            self.queue_tv.insert(
+                "", "end", iid=p,
+                values=(os.path.basename(p), "?", "0", "Pending"),
+            )
+            added += 1
+        if paths:
+            self.cfg.last_input_dir = str(Path(paths[0]).parent)
+        if added:
+            self._log(f"Added {added} PDF(s); queue size: {len(self.pdf_paths)}")
+
+    def _clear_queue(self) -> None:
+        self.pdf_paths.clear()
+        for iid in self.queue_tv.get_children():
+            self.queue_tv.delete(iid)
+        self._log("Queue cleared.")
+
     # ---------- handlers ----------
     def _toggle_key_visibility(self) -> None:
         self.api_entry.configure(show="" if self.show_key_var.get() else "*")
@@ -122,6 +186,12 @@ class App(tk.Tk):
             prompt=self.prompt_text.get("1.0", "end-1c"),
             last_input_dir=self.cfg.last_input_dir,
         )
+
+    def _log(self, text: str) -> None:
+        self.log.configure(state="normal")
+        self.log.insert("end", text + "\n")
+        self.log.see("end")
+        self.log.configure(state="disabled")
 
     def _on_close(self) -> None:
         try:
