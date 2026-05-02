@@ -4,7 +4,7 @@ import queue
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from . import events as ev
 from .config import Config, MODEL_PRESETS, DEFAULT_PROMPT
@@ -122,7 +122,7 @@ class App(tk.Tk):
         f = ttk.LabelFrame(parent, text="Log", padding=4)
         self.log = tk.Text(f, height=10, state="disabled", wrap="word")
         self.log.pack(fill="both", expand=True)
-        ttk.Button(f, text="Open output folder").pack(anchor="e", pady=(4, 0))
+        ttk.Button(f, text="Open output folder", command=self._open_output_folder).pack(anchor="e", pady=(4, 0))
         return f
 
     # ---------- file pickers ----------
@@ -319,7 +319,26 @@ class App(tk.Tk):
             self.btn_resume.configure(state="disabled")
             self.btn_cancel.configure(state="disabled")
 
+    def _open_output_folder(self) -> None:
+        if not self.pdf_paths:
+            self._log("No PDFs queued.")
+            return
+        folder = str(Path(self.pdf_paths[0]).parent)
+        try:
+            os.startfile(folder)  # Windows
+        except AttributeError:
+            import subprocess, sys
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", folder])
+
     def _on_close(self) -> None:
+        if self.worker_thread and self.worker_thread.is_alive():
+            if not messagebox.askyesno(
+                "Quit?", "Conversion is in progress. Cancel and quit?"
+            ):
+                return
+            if self.run_state:
+                self.run_state.cancel()
+            self.worker_thread.join(timeout=5.0)
         try:
             self._gather_config().save()
         except Exception:
