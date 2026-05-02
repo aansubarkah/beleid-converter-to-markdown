@@ -1,4 +1,32 @@
 *.pdf
 
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+dist/
+build/
+.venv/
+.python-version
+
+# Config (contains API key)
+config.json
+
+# Logs
+failed_pdfs.log
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Project
 bunga_rampai_ksap/
 .worktrees/
+docs/
