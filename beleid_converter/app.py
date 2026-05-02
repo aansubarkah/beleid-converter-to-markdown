@@ -1,10 +1,14 @@
 from __future__ import annotations
 import os
+import queue
+import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, ttk
 
+from . import events as ev
 from .config import Config, MODEL_PRESETS, DEFAULT_PROMPT
+from .worker import RunState, run_batch
 
 
 class App(tk.Tk):
@@ -14,6 +18,14 @@ class App(tk.Tk):
         self.geometry("900x650")
         self.cfg = Config.load()
         self.pdf_paths: list[str] = []
+        self.event_queue: queue.Queue = queue.Queue()
+        self.run_state: RunState | None = None
+        self.worker_thread: threading.Thread | None = None
+        self.total_pages = 0
+        self.pages_done = 0
+        self.pdf_index = 0
+        self.pdf_total = 0
+        self.after(100, self._drain_events)
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -94,8 +106,12 @@ class App(tk.Tk):
 
     def _build_controls(self, parent) -> ttk.Frame:
         f = ttk.Frame(parent)
-        for label in ("Start", "Pause", "Resume", "Cancel"):
-            ttk.Button(f, text=label).pack(side="left", padx=(0, 4))
+        self.btn_start = ttk.Button(f, text="Start", command=self._start)
+        self.btn_pause = ttk.Button(f, text="Pause", command=self._pause, state="disabled")
+        self.btn_resume = ttk.Button(f, text="Resume", command=self._resume, state="disabled")
+        self.btn_cancel = ttk.Button(f, text="Cancel", command=self._cancel, state="disabled")
+        for b in (self.btn_start, self.btn_pause, self.btn_resume, self.btn_cancel):
+            b.pack(side="left", padx=(0, 4))
         self.progress = ttk.Progressbar(f, mode="determinate")
         self.progress.pack(side="left", fill="x", expand=True, padx=(8, 4))
         self.progress_label = ttk.Label(f, text="Idle")
@@ -192,6 +208,116 @@ class App(tk.Tk):
         self.log.insert("end", text + "\n")
         self.log.see("end")
         self.log.configure(state="disabled")
+
+    # ---------- controls ----------
+    def _start(self) -> None:
+        if not self.pdf_paths:
+            self._log("Queue is empty.")
+            return
+        cfg = self._gather_config()
+        if not cfg.api_key.strip():
+            self._log("API key is empty — set it before starting.")
+            return
+        cfg.save()
+        self.cfg = cfg
+        self.run_state = RunState()
+        self.pages_done = 0
+        self.total_pages = 0
+        self.btn_start.configure(state="disabled")
+        self.btn_pause.configure(state="normal")
+        self.btn_cancel.configure(state="normal")
+        self._log(f"Starting batch ({len(self.pdf_paths)} PDF(s))…")
+        self.worker_thread = threading.Thread(
+            target=run_batch,
+            args=(list(self.pdf_paths), cfg, self.run_state, self.event_queue),
+            daemon=True,
+        )
+        self.worker_thread.start()
+
+    def _pause(self) -> None:
+        if self.run_state:
+            self.run_state.pause()
+            self.btn_pause.configure(state="disabled")
+            self.btn_resume.configure(state="normal")
+            self._log("Paused.")
+
+    def _resume(self) -> None:
+        if self.run_state:
+            self.run_state.resume()
+            self.btn_pause.configure(state="normal")
+            self.btn_resume.configure(state="disabled")
+            self._log("Resumed.")
+
+    def _cancel(self) -> None:
+        if self.run_state:
+            self.run_state.cancel()
+            self._log("Cancelling…")
+
+    def _set_status(self, path: str, **values) -> None:
+        if not self.queue_tv.exists(path):
+            return
+        current = self.queue_tv.item(path, "values")
+        cols = ("file", "pages", "done", "status")
+        new = list(current)
+        for k, v in values.items():
+            if k in cols:
+                new[cols.index(k)] = str(v)
+        self.queue_tv.item(path, values=tuple(new))
+
+    def _update_progress(self) -> None:
+        if self.total_pages > 0:
+            pct = (self.pages_done / self.total_pages) * 100
+            self.progress.configure(value=pct)
+        self.progress_label.configure(
+            text=f"Pages {self.pages_done}/{self.total_pages}  ·  PDF {self.pdf_index}/{self.pdf_total}"
+        )
+
+    def _drain_events(self) -> None:
+        try:
+            while True:
+                e = self.event_queue.get_nowait()
+                self._handle_event(e)
+        except queue.Empty:
+            pass
+        self.after(100, self._drain_events)
+
+    def _handle_event(self, e) -> None:
+        if isinstance(e, ev.BatchStarted):
+            self.total_pages = e.total_pages
+            self.pdf_total = e.total_pdfs
+            self.pdf_index = 0
+            self._update_progress()
+            self._log(f"Batch started: {e.total_pdfs} PDF(s), {e.total_pages} page(s).")
+        elif isinstance(e, ev.PdfStarted):
+            self.pdf_index += 1
+            self._set_status(e.path, pages=e.total_pages, done=0, status="Running")
+            self._log(f"[{Path(e.path).name}] started ({e.total_pages} pages)")
+            self._update_progress()
+        elif isinstance(e, ev.PageDone):
+            self.pages_done += 1
+            if self.queue_tv.exists(e.path):
+                cur = self.queue_tv.item(e.path, "values")
+                self._set_status(e.path, done=int(cur[2]) + 1)
+            self._update_progress()
+        elif isinstance(e, ev.PageFailed):
+            self._log(f"[{Path(e.path).name}] page {e.page_index + 1} failed after {e.attempts}: {e.reason}")
+        elif isinstance(e, ev.PdfDone):
+            self._set_status(e.path, status="Done")
+            self._log(f"[{Path(e.path).name}] done → {e.md_path}")
+        elif isinstance(e, ev.PdfFailed):
+            self._set_status(e.path, status="Failed")
+            self._log(f"[{Path(e.path).name}] FAILED: {e.reason}")
+        elif isinstance(e, ev.PdfSkipped):
+            self._set_status(e.path, status="Skipped")
+            self._log(f"[{Path(e.path).name}] skipped: {e.reason}")
+        elif isinstance(e, ev.LogLine):
+            self._log(e.text)
+        elif isinstance(e, ev.BatchDone):
+            self._log(f"Batch finished. done={e.pdfs_done} failed={e.pdfs_failed} skipped={e.pdfs_skipped}")
+            self.btn_start.configure(state="normal")
+            self.btn_pause.configure(state="disabled")
+            self.btn_resume.configure(state="disabled")
+            self.btn_cancel.configure(state="disabled")
 
     def _on_close(self) -> None:
         try:
