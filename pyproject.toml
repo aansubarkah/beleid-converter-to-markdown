@@ -5,6 +5,16 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "markitdown[docx]>=0.1.6",
+    "openai>=2.46.0",
+    "opendataloader-pdf>=2.5.0",
     "pymupdf>=1.27.2.3",
+    "python-docx>=1.2.0",
+    "pywin32>=312",
     "requests>=2.33.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
 ]
